@@ -1,12 +1,12 @@
 # AniList Sync for IINA
 
-AniList Sync marks anime episodes on your AniList account after a local video reaches 85% in [IINA](https://iina.io/). Filename parsing stays on your Mac. The plugin asks you to confirm a title once, then reuses that match for later episodes.
+AniList Sync marks anime episodes on your AniList account after a local video or titled anime stream (such as `ani-cli`) reaches 85% in [IINA](https://iina.io/). Filename and title parsing stays on your Mac. The plugin asks you to confirm a title once, then reuses that match for later episodes.
 
 ## Requirements
 
 - IINA 1.4.0 or newer
 - An AniList account
-- Local video playback; web URLs are ignored
+- Local video files, or network streams with an episode title (such as `ani-cli`); generic web videos without episode metadata are ignored
 
 IINA 1.5.0 compatibility checks cover playback event ordering, module startup, HTTP request encoding, Keychain method lookup, and plugin packaging.
 
@@ -28,7 +28,7 @@ iina-plugin link .
 
 ## Behavior
 
-- Parses common anime filenames, episode ranges, seasons, specials, and numeric filenames in named folders.
+- Parses common anime filenames, titled streams (such as `ani-cli` `--mpv-force-media-title`), episode ranges, seasons, specials, and numeric filenames in named folders.
 - Counts seeking past 85% while playing; paused playback does not count.
 - Shows fuzzy AniList candidates and accepts an AniList ID or title URL.
 - Supports episode offsets for split cours such as local episode 13 → AniList episode 1.

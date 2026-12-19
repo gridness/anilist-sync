@@ -9,8 +9,10 @@ Bringing an AniList entry in line with confirmed viewing: create the entry when 
 _Avoid_: Full sync, metadata sync
 
 **Local Playback**:
-Watching a video available to IINA through a filesystem path, including mounted local or network storage. Web streams are outside the initial scope.
-_Avoid_: Stream, remote playback
+Watching a video available to IINA through a filesystem path, including mounted local or network storage.
+
+**Titled Stream Playback**:
+Watching a network stream in IINA that carries an explicit episode title (such as `ani-cli` via `--mpv-force-media-title`) or an anime episode filename in its URL path. Generic web videos without episode metadata remain outside scope, and stream URLs are never stored or sent to AniList.
 
 **Series Match**:
 A viewer-confirmed association between a series name inferred from local files and one AniList anime. Later episodes carrying the same inferred name inherit the association.

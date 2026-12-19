@@ -1,36 +1,47 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 
-function player(t, version = "1.5.0") {
+function player(t, version = "1.5.0", options = {}) {
   const events = {};
   const sidebarMessages = {};
   const sent = [];
   const confirmations = [];
   let confirmed = false;
   let timerTick;
+  const mpvProps = { ...(options.mpvProps || {}) };
   t.mock.method(global, "setInterval", (callback) => {
     timerTick = callback;
     return "iina-timer";
   });
   t.mock.method(global, "clearInterval", () => {});
+  const windowState = { loaded: Boolean(options.windowLoaded) };
   const status = {
     idle: false,
     isNetworkResource: false,
     url: "file:///private/Anime/Frieren/%5BSubsPlease%5D%20Frieren%20-%2007.mkv",
+    title: "",
     videoWidth: 1920,
     position: 0,
     duration: 1000,
     paused: false,
+    ...(options.status || {}),
   };
   global.iina = {
     core: {
       getVersion: () => ({ iina: version }),
       status,
       video: { tracks: [{}] },
-      window: { loaded: true },
+      window: windowState,
       osd() {},
     },
-    event: { on: (name, callback) => (events[name] = callback) },
+    event: {
+      on: (name, callback) => {
+        events[name] = (...args) => {
+          if (name === "iina.window-loaded") windowState.loaded = true;
+          return callback(...args);
+        };
+      },
+    },
     global: {
       postMessage: (name, data) => sent.push({ name, data }),
     },
@@ -38,6 +49,9 @@ function player(t, version = "1.5.0") {
       item: (title, action) => ({ title, action }),
       addItem() {},
       forceUpdate() {},
+    },
+    mpv: {
+      getString: (prop) => mpvProps[prop] ?? "",
     },
     preferences: {
       get: (key) => key === "runtimeState" ? JSON.stringify({ enabled: true, actionCount: 0 }) : "",
@@ -66,7 +80,7 @@ function player(t, version = "1.5.0") {
     delete require.cache[path];
   });
   return {
-    events, sidebarMessages, sent, confirmations, status,
+    events, sidebarMessages, sent, confirmations, status, mpvProps,
     video: global.iina.core.video,
     confirm: () => { confirmed = true; },
     tick: () => timerTick(),
@@ -172,13 +186,15 @@ test("late video metadata starts tracking only after file-loaded", (t) => {
   assert.equal(sent.filter(({ data }) => data.action === "watched").length, 1);
 });
 
-for (const resource of ["network", "audio"]) {
+for (const resource of ["generic-network", "audio"]) {
   test(`ignores ${resource} playback`, (t) => {
-    const { events, sent, status, video, tick } = player(t);
+    const { events, sent, status, video, mpvProps, tick } = player(t);
     events["iina.window-loaded"]();
-    if (resource === "network") {
+    if (resource === "generic-network") {
       status.isNetworkResource = true;
-      status.url = "https://example.com/Frieren - 07.mkv";
+      status.url = "https://cdn.example.invalid/watch?v=abc123";
+      status.title = "M4 MacBook Air Review 2026";
+      mpvProps["force-media-title"] = "M4 MacBook Air Review 2026";
     } else {
       status.videoWidth = null;
       video.tracks = [];
@@ -191,3 +207,57 @@ for (const resource of ["network", "audio"]) {
     assert.deepEqual(sent.map(({ data }) => data.action), ["request-state"]);
   });
 }
+
+test("tracks ani-cli network streams using force-media-title without leaking the stream URL", (t) => {
+  const { events, sent, status, mpvProps, tick } = player(t, "1.5.2");
+  events["iina.window-loaded"]();
+  status.isNetworkResource = true;
+  status.url = "https://cdn.example.invalid/hls/secret-token/master.m3u8";
+  status.title = "Sousou no Frieren Episode 7";
+  mpvProps["force-media-title"] = "Sousou no Frieren Episode 7";
+  events["iina.file-started"]();
+  events["iina.file-loaded"]();
+
+  const session = sent.find(({ data }) => data.action === "session")?.data.session;
+  assert.ok(session, "expected session for ani-cli stream");
+  assert.equal(session.seriesKey, "sousou no frieren");
+  assert.equal(session.localStart, 7);
+  assert.doesNotMatch(JSON.stringify(session), /cdn\.example|secret-token|master\.m3u8/);
+
+  status.position = 860;
+  events["mpv.time-pos.changed"]();
+  tick();
+  const watched = sent.filter(({ data }) => data.action === "watched");
+  assert.equal(watched.length, 1);
+  assert.equal(watched[0].data.item.sessionId, session.id);
+  assert.equal(watched[0].data.item.localStart, 7);
+});
+
+test("initializes immediately when loaded into an already-open IINA 1.5 window", (t) => {
+  const { sent, status, tick } = player(t, "1.5.2", { windowLoaded: true });
+  assert.ok(sent.some(({ data }) => data.action === "request-state"));
+  const session = sent.find(({ data }) => data.action === "session")?.data.session;
+  assert.ok(session, "expected active file to be detected on hot-install");
+
+  status.position = 900;
+  tick();
+  const watched = sent.filter(({ data }) => data.action === "watched");
+  assert.equal(watched.length, 1);
+  assert.equal(watched[0].data.item.sessionId, session.id);
+});
+
+test("detects late video tracks during polling even without a second duration event", (t) => {
+  const { events, sent, status, video, tick } = player(t, "1.5.2");
+  events["iina.window-loaded"]();
+  status.videoWidth = null;
+  video.tracks = [];
+  events["iina.file-started"]();
+  events["iina.file-loaded"]();
+  assert.equal(sent.filter(({ data }) => data.action === "session").length, 0);
+
+  status.videoWidth = 1920;
+  status.position = 900;
+  tick();
+  assert.equal(sent.filter(({ data }) => data.action === "session").length, 1);
+  assert.equal(sent.filter(({ data }) => data.action === "watched").length, 1);
+});

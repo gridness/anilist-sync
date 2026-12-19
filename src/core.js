@@ -1,6 +1,8 @@
 const { parse } = require("../vendor/anitomy.js");
 
 const WATCH_THRESHOLD = 0.85;
+const EXPLICIT_STREAM_EPISODE =
+  /(?:^|[\s._\-[(\]])(?:(?:ep(?:isode)?\.?\s*#?)|(?:s\d{1,2}\s*e)|(?:e(?=\d{2,}))|(?:#)|(?:(?:ova|oad|sp|special)\s*#?))\d+|(?:\s[-–—]\s*(?!(?:19|20)\d{2}(?:$|[\s._[\](]))\d+(?:v\d+)?(?:\s*[-–—~]\s*\d+)?(?=$|[\s._[\](]))/i;
 
 function positiveInteger(value) {
   return Number.isSafeInteger(value) && value > 0 ? value : null;
@@ -40,22 +42,15 @@ function normalizeTitle(title) {
     .trim();
 }
 
-function parsePlayback(path) {
-  const { filename, parent } = pathParts(path);
-  if (!filename) return null;
-
-  const file = parse(filename) || {};
-  const bare = filename.replace(/\.[^.]+$/, "");
-  const numericFilename = /^\d+$/.test(bare) ? Number(bare) : null;
-  const folder = !meaningfulTitle(file.title) && parent ? parse(parent) || {} : {};
-  const title = normalizeTitle(meaningfulTitle(file.title) ? file.title : folder.title || parent);
+function buildPlayback({ primary, fallback = {}, fallbackTitle = "", rawText, numericFallback = null }) {
+  const title = normalizeTitle(meaningfulTitle(primary.title) ? primary.title : fallback.title || fallbackTitle);
   if (!meaningfulTitle(title)) return null;
 
-  const season = positiveInteger(Number(file.season || folder.season));
-  const type = String(file.type || folder.type || "").toUpperCase();
-  const special = /\b(?:SP|SPECIAL|OVA)\b/i.test(`${filename} ${type}`);
-  const localStart = positiveInteger(Number(file.episode?.number)) || positiveInteger(numericFilename);
-  const localEnd = positiveInteger(Number(file.episode?.numberAlt)) || localStart;
+  const season = positiveInteger(Number(primary.season || fallback.season));
+  const type = String(primary.type || fallback.type || "").toUpperCase();
+  const special = /\b(?:SP|SPECIAL|OVA)\b/i.test(`${rawText} ${type}`);
+  const localStart = positiveInteger(Number(primary.episode?.number)) || positiveInteger(numericFallback);
+  const localEnd = positiveInteger(Number(primary.episode?.numberAlt)) || localStart;
   const suffix = [season ? `s${season}` : "", special ? type || "special" : ""]
     .filter(Boolean)
     .join(":");
@@ -68,6 +63,49 @@ function parsePlayback(path) {
     range: Boolean(localStart && localEnd && localStart !== localEnd),
     special,
   };
+}
+
+function parsePlayback(path) {
+  const { filename, parent } = pathParts(path);
+  if (!filename) return null;
+
+  const file = parse(filename) || {};
+  const bare = filename.replace(/\.[^.]+$/, "");
+  const numericFilename = /^\d+$/.test(bare) ? Number(bare) : null;
+  const folder = !meaningfulTitle(file.title) && parent ? parse(parent) || {} : {};
+  return buildPlayback({
+    primary: file,
+    fallback: folder,
+    fallbackTitle: parent,
+    rawText: filename,
+    numericFallback: numericFilename,
+  });
+}
+
+function urlPath(value) {
+  const text = String(value || "").trim();
+  if (!text) return "";
+  const stripped = text.replace(/^[a-z][a-z0-9+.-]*:\/\/[^/?#]*/i, "").split(/[?#]/)[0];
+  try {
+    return decodeURIComponent(stripped);
+  } catch (_) {
+    return stripped;
+  }
+}
+
+function parseStreamPlayback({ title = "", url = "" } = {}) {
+  const cleanTitle = String(title || "").trim();
+  if (cleanTitle && !/^[a-z][a-z0-9+.-]*:\/\//i.test(cleanTitle) && EXPLICIT_STREAM_EPISODE.test(cleanTitle)) {
+    const parsed = buildPlayback({ primary: parse(cleanTitle) || {}, rawText: cleanTitle });
+    if (parsed?.localStart) return parsed;
+  }
+
+  const pathname = urlPath(url);
+  if (!pathname) return null;
+  const { filename } = pathParts(pathname);
+  if (!filename || !EXPLICIT_STREAM_EPISODE.test(filename)) return null;
+  const parsed = parsePlayback(pathname);
+  return parsed?.localStart ? parsed : null;
 }
 
 function isWatched(position, duration, paused) {
@@ -181,6 +219,7 @@ module.exports = {
   isWatched,
   mapEpisode,
   parsePlayback,
+  parseStreamPlayback,
   planSync,
   sameEntryState,
   validateEpisode,

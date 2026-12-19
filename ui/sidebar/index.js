@@ -346,7 +346,7 @@ function render() {
   toggle.addEventListener("change", () => send({ action: "toggle", enabled: toggle.checked }));
   app.append(card([
     node("label", { className: "inline-label" }, [toggle, node("strong", { text: "Automatic sync" })]),
-    node("small", { text: state.enabled ? "Marks local video files watched at 85%. Seeking counts; paused playback does not." : "Disabled. Pending items are preserved." }),
+    node("small", { text: state.enabled ? "Marks local anime files and titled streams (such as ani-cli) watched at 85%. Seeking counts; paused playback does not." : "Disabled. Pending items are preserved." }),
   ]));
 
   app.append(renderAccount());

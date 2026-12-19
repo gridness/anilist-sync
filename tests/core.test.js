@@ -5,6 +5,7 @@ const {
   isWatched,
   mapEpisode,
   parsePlayback,
+  parseStreamPlayback,
   planSync,
   validateEpisode,
 } = require("../src/core.js");
@@ -133,4 +134,62 @@ test("collapses only contiguous pending episodes", () => {
     range: false,
     ids: ["3", "4"],
   });
+});
+
+test("parses ani-cli and titled network streams while ignoring generic web videos", () => {
+  assert.deepEqual(
+    parseStreamPlayback({
+      title: "Sousou no Frieren Episode 7",
+      url: "https://cdn.example.invalid/hls/abc123/master.m3u8?token=secret",
+    }),
+    {
+      seriesKey: "sousou no frieren",
+      searchTitle: "Sousou no Frieren",
+      localStart: 7,
+      localEnd: 7,
+      range: false,
+      special: false,
+    },
+  );
+
+  const slashTitle = parseStreamPlayback({
+    title: "Fate/stay night: Unlimited Blade Works Episode 1",
+    url: "https://cdn.example.invalid/stream.m3u8",
+  });
+  assert.equal(slashTitle.seriesKey, "fate/stay night: unlimited blade works");
+  assert.equal(slashTitle.localStart, 1);
+
+  const dubbed = parseStreamPlayback({
+    title: "Jujutsu Kaisen (Dub) Episode 5",
+    url: "https://cdn.example.invalid/stream.m3u8",
+  });
+  assert.equal(dubbed.seriesKey, "jujutsu kaisen");
+  assert.equal(dubbed.localStart, 5);
+
+  const season = parseStreamPlayback({
+    title: "Attack on Titan Season 3 Episode 12",
+    url: "https://cdn.example.invalid/stream.m3u8",
+  });
+  assert.equal(season.seriesKey, "attack on titan::s3");
+  assert.equal(season.localStart, 12);
+
+  const directUrl = parseStreamPlayback({
+    title: "",
+    url: "https://nas.example.invalid/private/Anime/%5BSubsPlease%5D%20Sousou%20no%20Frieren%20-%2007.mkv?token=secret",
+  });
+  assert.equal(directUrl.seriesKey, "sousou no frieren");
+  assert.equal(directUrl.localStart, 7);
+  assert.doesNotMatch(JSON.stringify(directUrl), /nas|private|secret|token/);
+
+  for (const ignored of [
+    { title: "M4 MacBook Air Review 2026", url: "https://youtube.com/watch?v=abc" },
+    { title: "Top 10 Coding Tips", url: "https://youtube.com/watch?v=def" },
+    { title: "WWDC Keynote - 2026", url: "https://youtube.com/watch?v=ghi" },
+    { title: "master.m3u8", url: "https://cdn.example.invalid/hls/1234/master.m3u8" },
+    { title: "", url: "https://cdn.example.invalid/hls/1234/01.ts" },
+    { title: "Episode 1", url: "https://cdn.example.invalid/stream.m3u8" },
+    { title: "Frieren: Beyond Journey's End Episode 12.5", url: "https://cdn.example.invalid/stream.m3u8" },
+  ]) {
+    assert.equal(parseStreamPlayback(ignored), null, `expected null for ${JSON.stringify(ignored)}`);
+  }
 });

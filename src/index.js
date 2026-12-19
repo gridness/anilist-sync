@@ -1,10 +1,11 @@
-const { isWatched, parsePlayback } = require("./core.js");
+const { isWatched, parsePlayback, parseStreamPlayback } = require("./core.js");
 
 const {
   core,
   event,
   global: globalAPI,
   menu,
+  mpv,
   preferences,
   sidebar,
   utils,
@@ -21,12 +22,15 @@ const runtime = {
   compatible,
   core,
   currentVersion,
+  detectedKey: "",
   evaluate,
   fileLoaded: false,
   globalAPI,
   isWatched,
   menu,
+  mpv,
   parsePlayback,
+  parseStreamPlayback,
   pollTimer: null,
   preferences,
   sequence: 0,
@@ -37,6 +41,7 @@ const runtime = {
   state: null,
   updateUI,
   utils,
+  windowInitialized: false,
 };
 
 runtime.openItem = menu.item("Open AniList Sync", () => runtime.sidebar.show());
@@ -90,11 +95,31 @@ function endSession(runtime) {
   runtime.session = null;
 }
 
+function streamTitle(runtime) {
+  const forced = runtime.mpv?.getString?.("force-media-title");
+  if (typeof forced === "string" && forced.trim()) return forced.trim();
+  const title = runtime.core.status.title;
+  return typeof title === "string" ? title.trim() : "";
+}
+
+function playbackKey(runtime) {
+  const isNetwork = Boolean(runtime.core.status.isNetworkResource);
+  const url = String(runtime.core.status.url || "");
+  const title = isNetwork ? streamTitle(runtime) : "";
+  return `${isNetwork ? "stream" : "file"}\0${url}\0${title}`;
+}
+
 function detectFile(runtime) {
   endSession(runtime);
-  if (!runtime.fileLoaded || !runtime.compatible || runtime.core.status.idle || runtime.core.status.isNetworkResource) return;
+  if (!runtime.fileLoaded || !runtime.compatible || runtime.core.status.idle) return;
   if (!runtime.core.video.tracks.length && !runtime.core.status.videoWidth) return;
-  const parsed = runtime.parsePlayback(runtime.core.status.url);
+  const isNetwork = Boolean(runtime.core.status.isNetworkResource);
+  const url = runtime.core.status.url;
+  const title = isNetwork ? streamTitle(runtime) : "";
+  runtime.detectedKey = `${isNetwork ? "stream" : "file"}\0${String(url || "")}\0${title}`;
+  const parsed = isNetwork
+    ? runtime.parseStreamPlayback({ title, url })
+    : runtime.parsePlayback(url);
   if (!parsed) return;
   runtime.session = {
     id: `${Date.now().toString(36)}-${++runtime.sequence}`,
@@ -106,6 +131,16 @@ function detectFile(runtime) {
   evaluate(runtime);
 }
 
+function maybeDetectFile(runtime) {
+  if (!runtime.fileLoaded || !runtime.compatible || runtime.core.status.idle) return;
+  const key = playbackKey(runtime);
+  if (runtime.session) {
+    if (runtime.core.status.isNetworkResource && key !== runtime.detectedKey) detectFile(runtime);
+    return;
+  }
+  if (key !== runtime.detectedKey) detectFile(runtime);
+}
+
 function evaluate(runtime) {
   if (!runtime.session || runtime.session.sent || !runtime.state?.enabled) return;
   if (!runtime.isWatched(
@@ -115,10 +150,16 @@ function evaluate(runtime) {
   )) return;
   runtime.session.sent = true;
   const { sent, ...item } = runtime.session;
-  send(runtime, { action: "watched", item });
+  send(runtime, { action: "watched", item: { ...item, sessionId: runtime.session.id } });
 }
 
-event.on("iina.window-loaded", () => {
+function initWindow(runtime) {
+  if (runtime.windowInitialized) {
+    send(runtime, { action: "request-state" });
+    pollState(runtime);
+    return;
+  }
+  runtime.windowInitialized = true;
   runtime.sidebar.loadFile("ui/sidebar/index.html");
   runtime.sidebar.onMessage("command", (data) => {
     send(runtime, data);
@@ -132,31 +173,50 @@ event.on("iina.window-loaded", () => {
   pollState(runtime);
   runtime.pollTimer = setInterval(() => {
     pollState(runtime);
+    maybeDetectFile(runtime);
     evaluate(runtime);
   }, 250);
   runtime.pollTimer.unref?.();
-});
+}
+
+event.on("iina.window-loaded", () => initWindow(runtime));
 // ASVS 2.3.1: wait for loaded metadata before evaluating a new file's progress.
 event.on("iina.file-started", () => {
   runtime.fileLoaded = false;
+  runtime.detectedKey = "";
   endSession(runtime);
 });
 event.on("iina.file-loaded", () => {
   runtime.fileLoaded = true;
+  runtime.detectedKey = "";
   detectFile(runtime);
 });
 event.on("mpv.duration.changed", () => {
-  if (!runtime.session) detectFile(runtime);
+  maybeDetectFile(runtime);
   evaluate(runtime);
 });
 event.on("mpv.time-pos.changed", () => evaluate(runtime));
 event.on("mpv.pause.changed", () => evaluate(runtime));
 event.on("mpv.end-file", () => {
   runtime.fileLoaded = false;
+  runtime.detectedKey = "";
   endSession(runtime);
 });
 event.on("iina.window-will-close", () => {
   runtime.fileLoaded = false;
-  if (runtime.pollTimer) clearInterval(runtime.pollTimer);
+  runtime.detectedKey = "";
+  runtime.windowInitialized = false;
+  if (runtime.pollTimer) {
+    clearInterval(runtime.pollTimer);
+    runtime.pollTimer = null;
+  }
   endSession(runtime);
 });
+
+if (runtime.core.window?.loaded) {
+  initWindow(runtime);
+  if (!runtime.core.status.idle && (runtime.core.status.url || runtime.core.status.title)) {
+    runtime.fileLoaded = true;
+    detectFile(runtime);
+  }
+}

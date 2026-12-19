@@ -523,6 +523,7 @@ async function setMatch(data) {
   state.matches[data.seriesKey] = newMatch;
   delete state.ignored[data.seriesKey];
   delete state.confirmations[data.seriesKey];
+  runtime.lastError = "";
   saveState();
   broadcast();
   reconcileAll();
@@ -553,15 +554,27 @@ async function handle(data, player) {
       });
       broadcast();
       break;
-    case "watched":
+    case "watched": {
       if (!state.enabled || state.ignored[data.item.seriesKey]) break;
-      if (!state.pending.some((item) => item.sessionId === data.item.sessionId && item.player === player)) {
-        state.pending.push({ ...data.item, id: id(), player, watchedAt: new Date().toISOString(), error: "" });
+      const sessionId = data.item.sessionId || data.item.id || "";
+      const duplicate = sessionId
+        ? state.pending.some((item) => item.sessionId === sessionId && item.player === player)
+        : false;
+      if (!duplicate) {
+        state.pending.push({
+          ...data.item,
+          id: id(),
+          ...(sessionId ? { sessionId } : {}),
+          player,
+          watchedAt: new Date().toISOString(),
+          error: "",
+        });
         saveState();
         broadcast();
         reconcileAll();
       }
       break;
+    }
     case "search":
       if (String(data.query || "").trim().length >= 2 || /^\d+$/.test(String(data.query || "").trim())) {
         searchCandidates(data.seriesKey, data.query);
@@ -738,11 +751,13 @@ async function handle(data, player) {
   }
 }
 
+const PASSIVE_ACTIONS = new Set(["request-state", "session", "session-end", "watched"]);
+
 globalAPI.onMessage("anilist-sync", (data, player) => {
   queue(async () => {
     try {
+      if (!PASSIVE_ACTIONS.has(data?.action)) runtime.lastError = "";
       await handle(data, player);
-      runtime.lastError = "";
     } catch (error) {
       runtime.lastError = error?.message || "Action failed";
       console.error(runtime.lastError);
